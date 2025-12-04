@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Confetti Test</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background: #1a1a2e;
+            font-family: 'Courier New', monospace;
+        }
+        canvas {
+            border: 3px solid #16213e;
+            background: #0f3460;
+            box-shadow: 0 0 20px rgba(0, 0, 0, 0.5);
+        }
+        .controls {
+            margin-top: 20px;
+            color: #ecf0f1;
+        }
+        button {
+            padding: 10px 20px;
+            font-size: 16px;
+            font-family: 'Courier New', monospace;
+            background: #790ECB;
+            color: white;
+            border: none;
+            cursor: pointer;
+            margin: 5px;
+        }
+        button:hover {
+            background: #9b59b6;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas" width="800" height="600"></canvas>
+    <div class="controls">
+        <button onclick="testConfetti()">Spawn Confetti</button>
+        <button onclick="clearParticles()">Clear Particles</button>
+        <div style="margin-top: 10px;">Particle Count: <span id="count">0</span></div>
+    </div>
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        const particles = [];
+        let frameCount = 0;
+
+        function spawnConfetti() {
+            // Confetti particles: 30-50 particles distributed across screen width
+            const particleCount = 30 + Math.floor(Math.random() * 21); // 30-50 particles
+            const lifetime = 180 + Math.random() * 60; // 180-240 frames
+            
+            // Random bright colors (purple, gold, cyan, pink)
+            const colors = ['#790ECB', '#f39c12', '#00d4ff', '#ff006e', '#9b59b6', '#1abc9c'];
+            
+            for (let i = 0; i < particleCount; i++) {
+                // Distribute particles across screen width
+                const x = Math.random() * canvas.width;
+                
+                // Start particles at top of screen or slightly above
+                const y = -20 - Math.random() * 50;
+                
+                // Random horizontal velocity (slight drift)
+                const vx = (Math.random() - 0.5) * 2; // -1 to 1 pixels per frame
+                
+                // Initial downward velocity (will be affected by gravity)
+                const vy = Math.random() * 2; // 0-2 pixels per frame
+                
+                // Random size (4-8 pixels for width, height will be 2x)
+                const size = 4 + Math.random() * 4;
+                
+                // Random color from confetti palette
+                const color = colors[Math.floor(Math.random() * colors.length)];
+                
+                // Random initial rotation
+                const rotation = Math.random() * Math.PI * 2;
+                
+                particles.push({
+                    x: x,
+                    y: y,
+                    vx: vx,
+                    vy: vy,
+                    size: size,
+                    opacity: 1.0,
+                    lifetime: lifetime,
+                    maxLifetime: lifetime,
+                    type: 'confetti',
+                    color: color,
+                    rotation: rotation
+                });
+            }
+            
+            console.log(`Spawned ${particleCount} confetti particles`);
+        }
+
+        function clearParticles() {
+            particles.length = 0;
+        }
+
+        function testConfetti() {
+            spawnConfetti();
+        }
+
+        function updateParticles() {
+            const MAX_PARTICLES = 500;
+            
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const particle = particles[i];
+                
+                // Update position based on velocity
+                particle.x += particle.vx;
+                particle.y += particle.vy;
+                
+                // Decrease lifetime
+                particle.lifetime--;
+                
+                // Update opacity based on remaining lifetime
+                particle.opacity = particle.lifetime / particle.maxLifetime;
+                
+                // Apply gravity for confetti particles
+                if (particle.type === 'confetti') {
+                    particle.vy += 0.15; // Gravity acceleration
+                    particle.rotation += 0.1; // Continuous rotation
+                }
+                
+                // Cleanup logic
+                let shouldRemove = false;
+                
+                // Remove expired particles
+                if (particle.lifetime <= 0) {
+                    shouldRemove = true;
+                }
+                
+                // Remove confetti particles that fall below screen (spatial cleanup)
+                if (particle.type === 'confetti' && particle.y > canvas.height) {
+                    shouldRemove = true;
+                }
+                
+                if (shouldRemove) {
+                    particles.splice(i, 1);
+                }
+            }
+            
+            // If we exceed max particles, remove oldest ones
+            while (particles.length > MAX_PARTICLES) {
+                particles.shift();
+            }
+        }
+
+        function drawSingleParticle(particle) {
+            // Skip particles with invalid coordinates
+            if (isNaN(particle.x) || isNaN(particle.y) || 
+                particle.x === undefined || particle.y === undefined) {
+                return;
+            }
+            
+            ctx.save();
+            
+            // Set opacity
+            ctx.globalAlpha = Math.max(0, Math.min(1, particle.opacity));
+            
+            // Translate to particle position
+            ctx.translate(particle.x, particle.y);
+            
+            // Apply rotation if present
+            if (particle.rotation !== undefined) {
+                ctx.rotate(particle.rotation);
+            }
+            
+            // Draw based on particle type
+            ctx.fillStyle = particle.color;
+            
+            if (particle.type === 'confetti') {
+                // Draw rectangular confetti
+                ctx.fillRect(-particle.size / 2, -particle.size, particle.size, particle.size * 2);
+            }
+            
+            ctx.restore();
+        }
+
+        function draw() {
+            // Clear canvas
+            ctx.fillStyle = '#0f3460';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Draw all confetti particles
+            for (const particle of particles) {
+                drawSingleParticle(particle);
+            }
+            
+            // Update particle count display
+            document.getElementById('count').textContent = particles.length;
+        }
+
+        function gameLoop() {
+            frameCount++;
+            updateParticles();
+            draw();
+            requestAnimationFrame(gameLoop);
+        }
+
+        // Start the game loop
+        gameLoop();
+    </script>
+</body>
+</html>
