@@ -1,0 +1,1364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Kiro Arena</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background: #1a1a2e;
+            font-family: 'Courier New', monospace;
+        }
+        canvas {
+            border: 3px solid #16213e;
+            background: #0f3460;
+            box-shadow: 0 0 20px rgba(0, 0, 0, 0.5);
+        }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas" width="800" height="600"></canvas>
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // Handle canvas context loss (rare but possible)
+        let contextLost = false;
+        canvas.addEventListener('webglcontextlost', (e) => {
+            e.preventDefault();
+            contextLost = true;
+            console.warn('Canvas context lost');
+        });
+        
+        canvas.addEventListener('webglcontextrestored', () => {
+            contextLost = false;
+            console.log('Canvas context restored');
+        });
+
+        // Game state
+        let gameState = 'start'; // 'start', 'playing', 'gameOver'
+        let score = 0;
+        let highScore = 0;
+        let frameCount = 0;
+        let kills = 0;
+        let waveLevel = 1;
+        let confettiTriggered = false; // Track if confetti has been spawned for current high score
+        
+        // Experience system
+        let experience = 0;
+        let experienceToLevel = 100; // XP needed for first level
+        let level = 1;
+
+        // Player
+        const player = {
+            x: canvas.width / 2,
+            y: canvas.height / 2,
+            vx: 0,
+            vy: 0,
+            acceleration: 0.5,  // Gradual acceleration rate (increased for faster movement)
+            maxSpeed: 2.8,      // Maximum velocity magnitude (increased from 2.0)
+            friction: 0.85,     // Deceleration rate (reduced from 0.9 for smoother deceleration)
+            size: 32,
+            img: new Image(),
+            attackCooldown: 0,
+            attackInterval: 45,
+            shields: 0,         // Number of shields (stacks, each absorbs one hit)
+            multiShot: false,   // Boolean: false = 1 shot, true = 3 shots
+            damage: 1,
+            projectileSpeed: 6
+        };
+        player.img.src = 'kiro-logo.png';
+        
+        // Screen shake state
+        let screenShake = {
+            intensity: 0,
+            duration: 0
+        };
+
+        // Input
+        const keys = {};
+
+        // Check localStorage availability
+        let storageAvailable = false;
+        try {
+            if (typeof(Storage) !== "undefined") {
+                // Test if we can actually write to localStorage (may be blocked in private browsing)
+                const testKey = '__kiro_storage_test__';
+                localStorage.setItem(testKey, 'test');
+                localStorage.removeItem(testKey);
+                storageAvailable = true;
+            }
+        } catch (e) {
+            console.warn('localStorage is not available. High scores will only persist for this session.', e);
+            storageAvailable = false;
+        }
+
+        // Storage functions
+        function saveHighScore(score) {
+            if (!storageAvailable) {
+                return; // Gracefully degrade - high score tracked in memory only
+            }
+            try {
+                localStorage.setItem('kiro-arena-highscore', score.toString());
+            } catch (e) {
+                console.warn('Failed to save high score to localStorage:', e);
+                // If quota exceeded, try to clear and retry
+                try {
+                    localStorage.clear();
+                    localStorage.setItem('kiro-arena-highscore', score.toString());
+                } catch (retryError) {
+                    console.error('Failed to save high score even after clearing storage:', retryError);
+                }
+            }
+        }
+
+        function loadHighScore() {
+            if (!storageAvailable) {
+                return 0; // Default to 0 if storage unavailable
+            }
+            try {
+                const stored = localStorage.getItem('kiro-arena-highscore');
+                if (stored === null || stored === undefined) {
+                    return 0;
+                }
+                const parsed = parseInt(stored, 10);
+                // Validate that the parsed value is a valid number
+                return isNaN(parsed) ? 0 : Math.max(0, parsed);
+            } catch (e) {
+                console.warn('Failed to load high score from localStorage:', e);
+                return 0;
+            }
+        }
+
+        function checkAndUpdateHighScore(currentScore) {
+            if (currentScore > highScore) {
+                highScore = currentScore;
+                saveHighScore(highScore);
+                return true;
+            }
+            return false;
+        }
+
+        // Initialize high score on load
+        highScore = loadHighScore();
+
+        // Arrays
+        const enemies = [];
+        const projectiles = [];
+        const powerUps = [];
+        const particles = [];
+
+        // Enemy spawning
+        let enemySpawnTimer = 0;
+        let enemySpawnInterval = 90; // Start faster
+
+        // Input handlers
+        window.addEventListener('keydown', (e) => {
+            keys[e.key.toLowerCase()] = true;
+            
+            if (e.key === ' ') {
+                e.preventDefault();
+                if (gameState === 'start') {
+                    startGame();
+                } else if (gameState === 'gameOver') {
+                    restartGame();
+                }
+            }
+        });
+
+        window.addEventListener('keyup', (e) => {
+            keys[e.key.toLowerCase()] = false;
+        });
+
+        canvas.addEventListener('click', () => {
+            if (gameState === 'start') {
+                startGame();
+            } else if (gameState === 'gameOver') {
+                restartGame();
+            }
+        });
+
+        function startGame() {
+            gameState = 'playing';
+            score = 0;
+            frameCount = 0;
+            kills = 0;
+            waveLevel = 1;
+            enemySpawnInterval = 90;
+            confettiTriggered = false;
+        }
+
+        function restartGame() {
+            // Reset player
+            player.x = canvas.width / 2;
+            player.y = canvas.height / 2;
+            player.vx = 0;
+            player.vy = 0;
+            player.acceleration = 0.5;
+            player.maxSpeed = 2.8;
+            player.friction = 0.85;
+            player.attackCooldown = 0;
+            player.shields = 0;
+            player.multiShot = false;
+            player.damage = 1;
+            player.projectileSpeed = 6;
+
+            // Clear arrays
+            enemies.length = 0;
+            projectiles.length = 0;
+            powerUps.length = 0;
+            particles.length = 0;
+
+            // Reset counters
+            score = 0;
+            frameCount = 0;
+            enemySpawnTimer = 0;
+            kills = 0;
+            waveLevel = 1;
+            enemySpawnInterval = 90;
+            confettiTriggered = false; // Reset confetti flag for new game
+            
+            // Reset experience system
+            experience = 0;
+            experienceToLevel = 100;
+            level = 1;
+            
+            // Reset screen shake
+            screenShake.intensity = 0;
+            screenShake.duration = 0;
+
+            gameState = 'playing';
+        }
+
+        function updatePlayer() {
+            // Handle input
+            let ax = 0;
+            let ay = 0;
+
+            if (keys['arrowleft'] || keys['a']) ax -= 1;
+            if (keys['arrowright'] || keys['d']) ax += 1;
+            if (keys['arrowup'] || keys['w']) ay -= 1;
+            if (keys['arrowdown'] || keys['s']) ay += 1;
+
+            // Normalize diagonal movement
+            if (ax !== 0 && ay !== 0) {
+                ax *= 0.707;
+                ay *= 0.707;
+            }
+
+            // Apply gradual acceleration based on input
+            player.vx += ax * player.acceleration;
+            player.vy += ay * player.acceleration;
+
+            // Apply friction (deceleration when no input)
+            player.vx *= player.friction;
+            player.vy *= player.friction;
+
+            // Clamp velocity to maxSpeed
+            const currentSpeed = Math.sqrt(player.vx * player.vx + player.vy * player.vy);
+            if (currentSpeed > player.maxSpeed) {
+                const scale = player.maxSpeed / currentSpeed;
+                player.vx *= scale;
+                player.vy *= scale;
+            }
+
+            // Validate velocity (prevent NaN)
+            if (isNaN(player.vx) || isNaN(player.vy)) {
+                console.error('Invalid player velocity detected, resetting to zero');
+                player.vx = 0;
+                player.vy = 0;
+            }
+            
+            // Update position
+            player.x += player.vx;
+            player.y += player.vy;
+
+            // Keep player in bounds
+            const halfSize = player.size / 2;
+            if (player.x < halfSize) player.x = halfSize;
+            if (player.x > canvas.width - halfSize) player.x = canvas.width - halfSize;
+            if (player.y < halfSize) player.y = halfSize;
+            if (player.y > canvas.height - halfSize) player.y = canvas.height - halfSize;
+
+            // Spawn trail particles when moving
+            const velocityMagnitude = Math.sqrt(player.vx * player.vx + player.vy * player.vy);
+            if (velocityMagnitude > 0.1 && frameCount % 3 === 0) {
+                spawnTrailParticle(player.x, player.y);
+            }
+
+            // Auto-attack
+            player.attackCooldown--;
+            if (player.attackCooldown <= 0) {
+                fireProjectile();
+                player.attackCooldown = player.attackInterval;
+            }
+        }
+
+        function fireProjectile() {
+            // Find nearest enemy
+            let target = null;
+            let minDist = Infinity;
+
+            for (const enemy of enemies) {
+                const dx = enemy.x - player.x;
+                const dy = enemy.y - player.y;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+                if (dist < minDist) {
+                    minDist = dist;
+                    target = enemy;
+                }
+            }
+
+            // Fire toward nearest enemy or default direction
+            let angle = 0;
+            if (target) {
+                angle = Math.atan2(target.y - player.y, target.x - player.x);
+            }
+
+            // Multi-shot: fire 1 or 3 projectiles
+            if (player.multiShot) {
+                // Fire 3 bullets: center, left, right
+                const spread = 0.25; // Angle spread for side shots
+                
+                // Center shot
+                projectiles.push({
+                    x: player.x,
+                    y: player.y,
+                    vx: Math.cos(angle) * player.projectileSpeed,
+                    vy: Math.sin(angle) * player.projectileSpeed,
+                    size: 6,
+                    damage: player.damage
+                });
+                
+                // Left shot
+                projectiles.push({
+                    x: player.x,
+                    y: player.y,
+                    vx: Math.cos(angle - spread) * player.projectileSpeed,
+                    vy: Math.sin(angle - spread) * player.projectileSpeed,
+                    size: 6,
+                    damage: player.damage
+                });
+                
+                // Right shot
+                projectiles.push({
+                    x: player.x,
+                    y: player.y,
+                    vx: Math.cos(angle + spread) * player.projectileSpeed,
+                    vy: Math.sin(angle + spread) * player.projectileSpeed,
+                    size: 6,
+                    damage: player.damage
+                });
+            } else {
+                // Single shot
+                projectiles.push({
+                    x: player.x,
+                    y: player.y,
+                    vx: Math.cos(angle) * player.projectileSpeed,
+                    vy: Math.sin(angle) * player.projectileSpeed,
+                    size: 6,
+                    damage: player.damage
+                });
+            }
+        }
+
+        function spawnTrailParticle(x, y) {
+            // Trail particles: small, purple/blue, stationary, fade over 20-30 frames
+            const lifetime = 20 + Math.random() * 10; // 20-30 frames
+            const size = 3 + Math.random() * 2; // 3-5 pixels
+            
+            // Purple/blue colors matching Kiro brand
+            const colors = ['#790ECB', '#9b59b6', '#8e44ad', '#6c5ce7'];
+            const color = colors[Math.floor(Math.random() * colors.length)];
+            
+            particles.push({
+                x: x,
+                y: y,
+                vx: 0, // Stationary - no velocity
+                vy: 0, // Stationary - no velocity
+                size: size,
+                opacity: 1.0,
+                lifetime: lifetime,
+                maxLifetime: lifetime,
+                type: 'trail',
+                color: color,
+                rotation: 0
+            });
+        }
+
+        function spawnHitEffect(x, y) {
+            // Hit particles: small burst when enemy is hit by projectile
+            const particleCount = 4 + Math.floor(Math.random() * 3); // 4-6 particles
+            const lifetime = 15 + Math.random() * 10; // 15-25 frames
+            
+            // Red/orange colors for hit effect
+            const colors = ['#e74c3c', '#e67e22', '#f39c12'];
+            
+            for (let i = 0; i < particleCount; i++) {
+                // Random angle
+                const angle = Math.random() * Math.PI * 2;
+                
+                // Small burst speed (1-2 pixels per frame)
+                const speed = 1 + Math.random();
+                
+                // Calculate velocity components
+                const vx = Math.cos(angle) * speed;
+                const vy = Math.sin(angle) * speed;
+                
+                // Small size (2-4 pixels)
+                const size = 2 + Math.random() * 2;
+                
+                // Random color from hit palette
+                const color = colors[Math.floor(Math.random() * colors.length)];
+                
+                particles.push({
+                    x: x,
+                    y: y,
+                    vx: vx,
+                    vy: vy,
+                    size: size,
+                    opacity: 1.0,
+                    lifetime: lifetime,
+                    maxLifetime: lifetime,
+                    type: 'hit',
+                    color: color,
+                    rotation: 0
+                });
+            }
+        }
+
+        function spawnExplosion(x, y) {
+            // Explosion particles: 8-12 particles radiating outward
+            const particleCount = 8 + Math.floor(Math.random() * 5); // 8-12 particles
+            const lifetime = 30 + Math.random() * 10; // 30-40 frames
+            
+            // Red/orange/yellow colors for explosion
+            const colors = ['#e74c3c', '#e67e22', '#f39c12', '#d35400', '#c0392b'];
+            
+            for (let i = 0; i < particleCount; i++) {
+                // Calculate angle for radial distribution
+                const angle = (Math.PI * 2 * i) / particleCount + (Math.random() - 0.5) * 0.3;
+                
+                // Random speed for each particle (2-4 pixels per frame)
+                const speed = 2 + Math.random() * 2;
+                
+                // Calculate velocity components
+                const vx = Math.cos(angle) * speed;
+                const vy = Math.sin(angle) * speed;
+                
+                // Random size (4-8 pixels)
+                const size = 4 + Math.random() * 4;
+                
+                // Random color from explosion palette
+                const color = colors[Math.floor(Math.random() * colors.length)];
+                
+                particles.push({
+                    x: x,
+                    y: y,
+                    vx: vx,
+                    vy: vy,
+                    size: size,
+                    opacity: 1.0,
+                    lifetime: lifetime,
+                    maxLifetime: lifetime,
+                    type: 'explosion',
+                    color: color,
+                    rotation: 0
+                });
+            }
+        }
+
+        function spawnSparkles(x, y, powerUpType) {
+            // Sparkle particles: 6-10 particles with varied trajectories
+            const particleCount = 6 + Math.floor(Math.random() * 5); // 6-10 particles
+            const lifetime = 40 + Math.random() * 10; // 40-50 frames
+            
+            // Color matches power-up type
+            let color;
+            switch(powerUpType) {
+                case 'shield':
+                    color = '#3498db'; // Blue
+                    break;
+                case 'multishot':
+                    color = '#9b59b6'; // Purple
+                    break;
+                case 'damage':
+                    color = '#e67e22'; // Orange
+                    break;
+                case 'speed':
+                    color = '#1abc9c'; // Teal
+                    break;
+                default:
+                    color = '#f39c12'; // Gold fallback
+            }
+            
+            for (let i = 0; i < particleCount; i++) {
+                // Random trajectories with slight upward bias
+                const angle = Math.random() * Math.PI * 2;
+                const speed = 1 + Math.random() * 2; // 1-3 pixels per frame
+                
+                // Calculate velocity with upward bias (negative y is up)
+                const vx = Math.cos(angle) * speed;
+                const vy = Math.sin(angle) * speed - 0.5; // Subtract for upward bias
+                
+                // Random size (3-6 pixels)
+                const size = 3 + Math.random() * 3;
+                
+                // Random initial rotation
+                const rotation = Math.random() * Math.PI * 2;
+                
+                particles.push({
+                    x: x,
+                    y: y,
+                    vx: vx,
+                    vy: vy,
+                    size: size,
+                    opacity: 1.0,
+                    lifetime: lifetime,
+                    maxLifetime: lifetime,
+                    type: 'sparkle',
+                    color: color,
+                    rotation: rotation
+                });
+            }
+        }
+
+        function spawnConfetti() {
+            // Confetti particles: 30-50 particles distributed across screen width
+            const particleCount = 30 + Math.floor(Math.random() * 21); // 30-50 particles
+            const lifetime = 180 + Math.random() * 60; // 180-240 frames
+            
+            // Random bright colors (purple, gold, cyan, pink)
+            const colors = ['#790ECB', '#f39c12', '#00d4ff', '#ff006e', '#9b59b6', '#1abc9c'];
+            
+            for (let i = 0; i < particleCount; i++) {
+                // Distribute particles across screen width
+                const x = Math.random() * canvas.width;
+                
+                // Start particles at top of screen or slightly above
+                const y = -20 - Math.random() * 50;
+                
+                // Random horizontal velocity (slight drift)
+                const vx = (Math.random() - 0.5) * 2; // -1 to 1 pixels per frame
+                
+                // Initial downward velocity (will be affected by gravity)
+                const vy = Math.random() * 2; // 0-2 pixels per frame
+                
+                // Random size (4-8 pixels for width, height will be 2x)
+                const size = 4 + Math.random() * 4;
+                
+                // Random color from confetti palette
+                const color = colors[Math.floor(Math.random() * colors.length)];
+                
+                // Random initial rotation
+                const rotation = Math.random() * Math.PI * 2;
+                
+                particles.push({
+                    x: x,
+                    y: y,
+                    vx: vx,
+                    vy: vy,
+                    size: size,
+                    opacity: 1.0,
+                    lifetime: lifetime,
+                    maxLifetime: lifetime,
+                    type: 'confetti',
+                    color: color,
+                    rotation: rotation
+                });
+            }
+        }
+
+        function spawnEnemy() {
+            const side = Math.floor(Math.random() * 4);
+            let x, y;
+
+            switch(side) {
+                case 0: // top
+                    x = Math.random() * canvas.width;
+                    y = -20;
+                    break;
+                case 1: // right
+                    x = canvas.width + 20;
+                    y = Math.random() * canvas.height;
+                    break;
+                case 2: // bottom
+                    x = Math.random() * canvas.width;
+                    y = canvas.height + 20;
+                    break;
+                case 3: // left
+                    x = -20;
+                    y = Math.random() * canvas.height;
+                    break;
+            }
+
+            // Scale enemy stats with wave level
+            const baseSpeed = 1.0 + Math.random() * 0.5; // Faster base speed
+            const speedMultiplier = 1 + (waveLevel - 1) * 0.15;
+            const baseHealth = Math.floor(Math.random() * 3) + 1;
+
+            enemies.push({
+                x: x,
+                y: y,
+                speed: baseSpeed * speedMultiplier,
+                size: 20,
+                health: baseHealth,
+                maxHealth: baseHealth,
+                isBoss: false
+            });
+        }
+
+        function spawnBoss() {
+            const side = Math.floor(Math.random() * 4);
+            let x, y;
+
+            switch(side) {
+                case 0: // top
+                    x = canvas.width / 2;
+                    y = -40;
+                    break;
+                case 1: // right
+                    x = canvas.width + 40;
+                    y = canvas.height / 2;
+                    break;
+                case 2: // bottom
+                    x = canvas.width / 2;
+                    y = canvas.height + 40;
+                    break;
+                case 3: // left
+                    x = -40;
+                    y = canvas.height / 2;
+                    break;
+            }
+
+            // Boss has much more health and is larger
+            const bossHealth = 15 + waveLevel * 5;
+
+            enemies.push({
+                x: x,
+                y: y,
+                speed: 0.6, // Slower but tankier
+                size: 50,
+                health: bossHealth,
+                maxHealth: bossHealth,
+                isBoss: true
+            });
+        }
+
+        function updateEnemies() {
+            enemySpawnTimer++;
+            if (enemySpawnTimer >= enemySpawnInterval) {
+                spawnEnemy();
+                enemySpawnTimer = 0;
+            }
+
+            for (let i = enemies.length - 1; i >= 0; i--) {
+                const enemy = enemies[i];
+
+                // Move toward player
+                const dx = player.x - enemy.x;
+                const dy = player.y - enemy.y;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+
+                if (dist > 0) {
+                    enemy.x += (dx / dist) * enemy.speed;
+                    enemy.y += (dy / dist) * enemy.speed;
+                }
+
+                // Check collision with player
+                const playerDist = Math.sqrt(
+                    Math.pow(player.x - enemy.x, 2) + 
+                    Math.pow(player.y - enemy.y, 2)
+                );
+
+                if (playerDist < (player.size / 2 + enemy.size / 2)) {
+                    // Spawn explosion at collision point
+                    spawnExplosion(enemy.x, enemy.y);
+                    
+                    // Trigger screen shake
+                    screenShake.intensity = 8;
+                    screenShake.duration = 15;
+                    
+                    if (player.shields > 0) {
+                        // Shield absorbs hit and kills enemy
+                        player.shields -= 1;
+                        enemies.splice(i, 1);
+                        score += 10;
+                        kills++;
+                        continue;
+                    } else {
+                        gameState = 'gameOver';
+                        checkAndUpdateHighScore(score);
+                    }
+                }
+
+                // Remove dead enemies
+                if (enemy.health <= 0) {
+                    // Spawn death explosion effect
+                    spawnExplosion(enemy.x, enemy.y);
+                    
+                    enemies.splice(i, 1);
+                    score += enemy.isBoss ? 100 : 10;
+                    kills++;
+                    
+                    // Grant experience
+                    const xpGain = enemy.isBoss ? 50 : 10;
+                    experience += xpGain;
+                    
+                    // Check for level up
+                    while (experience >= experienceToLevel) {
+                        experience -= experienceToLevel;
+                        level++;
+                        // Progressive XP requirement (increases by 20% each level)
+                        experienceToLevel = Math.floor(experienceToLevel * 1.2);
+                        
+                        // Grant random power-up on level up
+                        grantRandomPowerUp();
+                    }
+
+                    // Increase difficulty every 10 kills
+                    if (kills % 10 === 0) {
+                        waveLevel++;
+                        // Reduce spawn interval (faster spawning), minimum 30 frames
+                        enemySpawnInterval = Math.max(30, 90 - (waveLevel - 1) * 8);
+                        
+                        // Spawn boss every 5 waves
+                        if (waveLevel % 5 === 0) {
+                            spawnBoss();
+                        }
+                    }
+                }
+            }
+        }
+
+        function spawnPowerUp(type) {
+            // Random position in center area
+            const x = canvas.width * 0.3 + Math.random() * canvas.width * 0.4;
+            const y = canvas.height * 0.3 + Math.random() * canvas.height * 0.4;
+
+            powerUps.push({
+                x: x,
+                y: y,
+                type: type,
+                size: 25,
+                lifetime: 600 // 10 seconds at 60fps
+            });
+        }
+
+        function updatePowerUps() {
+            for (let i = powerUps.length - 1; i >= 0; i--) {
+                const powerUp = powerUps[i];
+                
+                powerUp.lifetime--;
+                if (powerUp.lifetime <= 0) {
+                    powerUps.splice(i, 1);
+                    continue;
+                }
+
+                // Check collision with player
+                const dist = Math.sqrt(
+                    Math.pow(player.x - powerUp.x, 2) + 
+                    Math.pow(player.y - powerUp.y, 2)
+                );
+
+                if (dist < (player.size / 2 + powerUp.size / 2)) {
+                    // Spawn sparkle effect at pickup location
+                    spawnSparkles(powerUp.x, powerUp.y, powerUp.type);
+                    
+                    // Apply power-up effect
+                    applyPowerUp(powerUp.type);
+                    powerUps.splice(i, 1);
+                }
+            }
+        }
+
+        function grantRandomPowerUp() {
+            // Grant a random power-up directly to the player (no pickup needed)
+            const types = ['shield', 'multishot', 'damage', 'speed'];
+            const randomType = types[Math.floor(Math.random() * types.length)];
+            
+            // Apply the power-up
+            applyPowerUp(randomType);
+            
+            // Spawn sparkle effect at player position for visual feedback
+            spawnSparkles(player.x, player.y, randomType);
+        }
+
+        function applyPowerUp(type) {
+            switch(type) {
+                case 'shield':
+                    // Shield stacks - each pickup adds one shield that absorbs one hit
+                    player.shields += 1;
+                    break;
+                case 'multishot':
+                    // Multi-shot is permanent - fires 3 bullets
+                    player.multiShot = true;
+                    break;
+                case 'damage':
+                    // Damage boost is permanent - stacks
+                    player.damage += 1;
+                    break;
+                case 'speed':
+                    // Speed boost is permanent - stacks
+                    player.projectileSpeed += 2;
+                    break;
+            }
+        }
+
+        function updateProjectiles() {
+            for (let i = projectiles.length - 1; i >= 0; i--) {
+                const proj = projectiles[i];
+
+                proj.x += proj.vx;
+                proj.y += proj.vy;
+
+                // Remove off-screen projectiles
+                if (proj.x < 0 || proj.x > canvas.width || 
+                    proj.y < 0 || proj.y > canvas.height) {
+                    projectiles.splice(i, 1);
+                    continue;
+                }
+
+                // Check collision with enemies
+                for (let j = enemies.length - 1; j >= 0; j--) {
+                    const enemy = enemies[j];
+                    const dist = Math.sqrt(
+                        Math.pow(proj.x - enemy.x, 2) + 
+                        Math.pow(proj.y - enemy.y, 2)
+                    );
+
+                    if (dist < (proj.size + enemy.size / 2)) {
+                        enemy.health -= proj.damage;
+                        
+                        // Spawn hit effect at impact point
+                        spawnHitEffect(proj.x, proj.y);
+                        
+                        projectiles.splice(i, 1);
+                        break;
+                    }
+                }
+            }
+        }
+
+        function updateParticles() {
+            // Limit total particle count to prevent performance issues
+            const MAX_PARTICLES = 500;
+            
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const particle = particles[i];
+                
+                // Update position based on velocity
+                particle.x += particle.vx;
+                particle.y += particle.vy;
+                
+                // Decrease lifetime
+                particle.lifetime--;
+                
+                // Update opacity based on remaining lifetime
+                particle.opacity = particle.lifetime / particle.maxLifetime;
+                
+                // Apply velocity decay for explosion and hit particles (slow down over time)
+                if (particle.type === 'explosion' || particle.type === 'hit') {
+                    particle.vx *= 0.95; // Deceleration
+                    particle.vy *= 0.95; // Deceleration
+                }
+                
+                // Apply gravity for confetti particles
+                if (particle.type === 'confetti') {
+                    particle.vy += 0.15; // Gravity acceleration
+                    particle.rotation += 0.1; // Continuous rotation
+                }
+                
+                // Update rotation for sparkle particles
+                if (particle.type === 'sparkle') {
+                    particle.rotation += 0.15;
+                }
+                
+                // Cleanup logic
+                let shouldRemove = false;
+                
+                // Remove expired particles
+                if (particle.lifetime <= 0) {
+                    shouldRemove = true;
+                }
+                
+                // Remove confetti particles that fall below screen (spatial cleanup)
+                if (particle.type === 'confetti' && particle.y > canvas.height) {
+                    shouldRemove = true;
+                }
+                
+                // Remove particles that are far off-screen (general cleanup)
+                if (particle.x < -100 || particle.x > canvas.width + 100 ||
+                    particle.y < -100 || particle.y > canvas.height + 100) {
+                    shouldRemove = true;
+                }
+                
+                if (shouldRemove) {
+                    particles.splice(i, 1);
+                }
+            }
+            
+            // If we exceed max particles, remove oldest ones
+            while (particles.length > MAX_PARTICLES) {
+                particles.shift();
+            }
+        }
+
+        function update() {
+            if (gameState === 'playing') {
+                frameCount++;
+                updatePlayer();
+                updateEnemies();
+                updateProjectiles();
+                updatePowerUps();
+                updateParticles();
+                
+                // Update screen shake
+                if (screenShake.duration > 0) {
+                    screenShake.duration--;
+                    if (screenShake.duration === 0) {
+                        screenShake.intensity = 0;
+                    }
+                }
+                
+                // Check for new high score and trigger confetti (only once per achievement)
+                if (score > highScore && !confettiTriggered) {
+                    spawnConfetti();
+                    confettiTriggered = true;
+                    // Update high score immediately so confetti doesn't trigger again
+                    highScore = score;
+                    saveHighScore(highScore);
+                }
+                
+                // Survival score
+                if (frameCount % 60 === 0) {
+                    score += 1;
+                }
+            }
+        }
+
+        function drawPlayer() {
+            ctx.save();
+            ctx.translate(player.x, player.y);
+            
+            // Draw shield layers if active (multiple rings for stacked shields)
+            if (player.shields > 0) {
+                for (let i = 0; i < Math.min(player.shields, 3); i++) {
+                    ctx.strokeStyle = '#3498db';
+                    ctx.lineWidth = 3;
+                    ctx.globalAlpha = 0.7 - (i * 0.2); // Fade outer shields
+                    ctx.beginPath();
+                    ctx.arc(0, 0, player.size / 2 + 5 + (i * 4), 0, Math.PI * 2);
+                    ctx.stroke();
+                }
+                ctx.globalAlpha = 1.0; // Reset alpha
+            }
+            
+            ctx.drawImage(player.img, -player.size / 2, -player.size / 2, player.size, player.size);
+            ctx.restore();
+        }
+
+        function drawPowerUps() {
+            for (const powerUp of powerUps) {
+                // Pulsing effect
+                const pulse = Math.sin(frameCount * 0.1) * 3;
+                const size = powerUp.size + pulse;
+
+                ctx.save();
+                ctx.translate(powerUp.x, powerUp.y);
+
+                // Different colors for different power-ups
+                switch(powerUp.type) {
+                    case 'shield':
+                        ctx.fillStyle = '#3498db';
+                        break;
+                    case 'multishot':
+                        ctx.fillStyle = '#9b59b6';
+                        break;
+                    case 'damage':
+                        ctx.fillStyle = '#e67e22';
+                        break;
+                    case 'speed':
+                        ctx.fillStyle = '#1abc9c';
+                        break;
+                }
+
+                // Draw power-up
+                ctx.beginPath();
+                ctx.arc(0, 0, size / 2, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Draw icon/symbol
+                ctx.fillStyle = '#fff';
+                ctx.font = 'bold 16px Courier New';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                const symbol = powerUp.type === 'shield' ? 'S' : 
+                              powerUp.type === 'multishot' ? 'M' :
+                              powerUp.type === 'damage' ? 'D' : 'F';
+                ctx.fillText(symbol, 0, 0);
+
+                ctx.restore();
+
+                // Lifetime indicator
+                if (powerUp.lifetime < 180) {
+                    ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+                    ctx.font = '12px Courier New';
+                    ctx.textAlign = 'center';
+                    ctx.fillText(Math.ceil(powerUp.lifetime / 60), powerUp.x, powerUp.y - size / 2 - 10);
+                }
+            }
+        }
+
+        function drawEnemies() {
+            for (const enemy of enemies) {
+                // Enemy body - different color for boss
+                if (enemy.isBoss) {
+                    // Boss with pulsing effect
+                    const pulse = Math.sin(frameCount * 0.1) * 2;
+                    ctx.fillStyle = '#8e44ad';
+                    ctx.beginPath();
+                    ctx.arc(enemy.x, enemy.y, enemy.size / 2 + pulse, 0, Math.PI * 2);
+                    ctx.fill();
+                    
+                    // Boss outline
+                    ctx.strokeStyle = '#c0392b';
+                    ctx.lineWidth = 3;
+                    ctx.beginPath();
+                    ctx.arc(enemy.x, enemy.y, enemy.size / 2 + pulse, 0, Math.PI * 2);
+                    ctx.stroke();
+                } else {
+                    ctx.fillStyle = '#e74c3c';
+                    ctx.beginPath();
+                    ctx.arc(enemy.x, enemy.y, enemy.size / 2, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                // Health bar
+                const barWidth = enemy.size;
+                const barHeight = enemy.isBoss ? 6 : 4;
+                const healthPercent = enemy.health / enemy.maxHealth;
+
+                ctx.fillStyle = '#2c3e50';
+                ctx.fillRect(enemy.x - barWidth / 2, enemy.y - enemy.size / 2 - 12, barWidth, barHeight);
+                
+                ctx.fillStyle = enemy.isBoss ? '#f39c12' : '#2ecc71';
+                ctx.fillRect(enemy.x - barWidth / 2, enemy.y - enemy.size / 2 - 12, barWidth * healthPercent, barHeight);
+                
+                // Boss health text
+                if (enemy.isBoss) {
+                    ctx.fillStyle = '#fff';
+                    ctx.font = 'bold 12px Courier New';
+                    ctx.textAlign = 'center';
+                    ctx.fillText(`${enemy.health}/${enemy.maxHealth}`, enemy.x, enemy.y - enemy.size / 2 - 18);
+                }
+            }
+        }
+
+        function drawProjectiles() {
+            ctx.fillStyle = '#f39c12';
+            for (const proj of projectiles) {
+                ctx.beginPath();
+                ctx.arc(proj.x, proj.y, proj.size, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+
+        function drawUI() {
+            ctx.fillStyle = '#ecf0f1';
+            ctx.font = '20px Courier New';
+            ctx.fillText(`Score: ${score}`, 20, 30);
+            ctx.fillText(`High Score: ${highScore}`, 20, 55);
+            ctx.fillText(`Kills: ${kills}`, 20, 80);
+            ctx.fillText(`Wave: ${waveLevel}`, 20, 105);
+            
+            // Power-up indicators
+            let yOffset = 130;
+            if (player.shields > 0) {
+                ctx.fillStyle = '#3498db';
+                ctx.fillText(`Shields: x${player.shields}`, 20, yOffset);
+                yOffset += 25;
+            }
+            if (player.multiShot) {
+                ctx.fillStyle = '#9b59b6';
+                ctx.fillText('Multi-Shot: x3', 20, yOffset);
+                yOffset += 25;
+            }
+            if (player.damage > 1) {
+                ctx.fillStyle = '#e67e22';
+                ctx.fillText(`Damage: +${player.damage - 1}`, 20, yOffset);
+                yOffset += 25;
+            }
+            if (player.projectileSpeed > 6) {
+                ctx.fillStyle = '#1abc9c';
+                ctx.fillText(`Speed: +${player.projectileSpeed - 6}`, 20, yOffset);
+            }
+            
+            // Show wave up notification
+            if (kills > 0 && kills % 10 === 0 && frameCount % 120 < 60) {
+                ctx.fillStyle = '#f39c12';
+                ctx.font = 'bold 24px Courier New';
+                ctx.textAlign = 'center';
+                ctx.fillText('WAVE UP!', canvas.width / 2, 50);
+                ctx.textAlign = 'left';
+            }
+            
+            // Boss warning (positioned above experience bar)
+            const bossCount = enemies.filter(e => e.isBoss).length;
+            if (bossCount > 0) {
+                ctx.fillStyle = '#8e44ad';
+                ctx.font = 'bold 20px Courier New';
+                ctx.textAlign = 'center';
+                ctx.fillText(`BOSS x${bossCount}`, canvas.width / 2, canvas.height - 75);
+                ctx.textAlign = 'left';
+            }
+            
+            // Experience bar at bottom of screen
+            const barWidth = canvas.width - 40;
+            const barHeight = 25;
+            const barX = 20;
+            const barY = canvas.height - 40; // Moved up to ensure it's fully visible
+            
+            // Background
+            ctx.fillStyle = '#2c3e50';
+            ctx.fillRect(barX, barY, barWidth, barHeight);
+            
+            // Experience fill
+            const xpPercent = experience / experienceToLevel;
+            ctx.fillStyle = '#790ECB'; // Kiro purple
+            ctx.fillRect(barX, barY, barWidth * xpPercent, barHeight);
+            
+            // Border
+            ctx.strokeStyle = '#ecf0f1';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(barX, barY, barWidth, barHeight);
+            
+            // Level text
+            ctx.fillStyle = '#ecf0f1';
+            ctx.font = 'bold 16px Courier New';
+            ctx.textAlign = 'center';
+            ctx.fillText(`Level ${level}`, canvas.width / 2, barY + 17);
+            ctx.textAlign = 'left';
+        }
+
+        function drawStartScreen() {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            ctx.fillStyle = '#ecf0f1';
+            ctx.font = 'bold 48px Courier New';
+            ctx.textAlign = 'center';
+            ctx.fillText('KIRO ARENA', canvas.width / 2, canvas.height / 2 - 80);
+
+            ctx.font = '28px Courier New';
+            ctx.fillStyle = '#f39c12';
+            ctx.fillText(`High Score: ${highScore}`, canvas.width / 2, canvas.height / 2 - 20);
+
+            ctx.fillStyle = '#ecf0f1';
+            ctx.font = '24px Courier New';
+            ctx.fillText('Press SPACE or click to start!', canvas.width / 2, canvas.height / 2 + 30);
+
+            ctx.font = '18px Courier New';
+            ctx.fillText('WASD or Arrow Keys to move', canvas.width / 2, canvas.height / 2 + 70);
+
+            ctx.textAlign = 'left';
+        }
+
+        function drawGameOver() {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            ctx.fillStyle = '#e74c3c';
+            ctx.font = 'bold 48px Courier New';
+            ctx.textAlign = 'center';
+            ctx.fillText('GAME OVER', canvas.width / 2, canvas.height / 2 - 70);
+
+            ctx.fillStyle = '#ecf0f1';
+            ctx.font = '28px Courier New';
+            ctx.fillText(`Final Score: ${score}`, canvas.width / 2, canvas.height / 2 - 10);
+
+            ctx.font = '24px Courier New';
+            ctx.fillStyle = '#f39c12';
+            ctx.fillText(`High Score: ${highScore}`, canvas.width / 2, canvas.height / 2 + 30);
+
+            ctx.fillStyle = '#ecf0f1';
+            ctx.font = '20px Courier New';
+            ctx.fillText('Press SPACE or click to restart', canvas.width / 2, canvas.height / 2 + 70);
+
+            ctx.textAlign = 'left';
+        }
+
+        function draw() {
+            // Skip rendering if context is lost
+            if (contextLost || !ctx) {
+                return;
+            }
+            
+            // Apply screen shake
+            ctx.save();
+            if (screenShake.duration > 0) {
+                const shakeX = (Math.random() - 0.5) * screenShake.intensity;
+                const shakeY = (Math.random() - 0.5) * screenShake.intensity;
+                ctx.translate(shakeX, shakeY);
+            }
+            
+            // Clear canvas
+            ctx.fillStyle = '#0f3460';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            if (gameState === 'playing') {
+                // Rendering order (back to front / z-index):
+                // 1. Trail particles (behind player)
+                // 2. Power-ups, Player, Enemies, Projectiles (game entities)
+                // 3. Explosion particles (on top of entities)
+                // 4. Sparkle particles (on top of explosions)
+                // 5. Confetti particles (overlay effect)
+                // 6. UI (always on top)
+                
+                // Layer 1: Trail particles behind everything
+                for (const particle of particles) {
+                    if (particle.type === 'trail') {
+                        drawSingleParticle(particle);
+                    }
+                }
+                
+                // Layer 2: Game entities
+                drawPowerUps();
+                drawPlayer();
+                drawEnemies();
+                drawProjectiles();
+                
+                // Layer 3: Explosion and hit particles on top of player/enemies
+                for (const particle of particles) {
+                    if (particle.type === 'explosion' || particle.type === 'hit') {
+                        drawSingleParticle(particle);
+                    }
+                }
+                
+                // Layer 4: Sparkle particles on top
+                for (const particle of particles) {
+                    if (particle.type === 'sparkle') {
+                        drawSingleParticle(particle);
+                    }
+                }
+                
+                // Layer 5: Confetti particles as overlay
+                for (const particle of particles) {
+                    if (particle.type === 'confetti') {
+                        drawSingleParticle(particle);
+                    }
+                }
+                
+                // Layer 6: UI always on top
+                drawUI();
+            } else if (gameState === 'start') {
+                drawStartScreen();
+            } else if (gameState === 'gameOver') {
+                // Draw final game state with same rendering order
+                
+                // Layer 1: Trail particles behind everything
+                for (const particle of particles) {
+                    if (particle.type === 'trail') {
+                        drawSingleParticle(particle);
+                    }
+                }
+                
+                // Layer 2: Game entities
+                drawPowerUps();
+                drawPlayer();
+                drawEnemies();
+                drawProjectiles();
+                
+                // Layer 3: Explosion and hit particles on top of player/enemies
+                for (const particle of particles) {
+                    if (particle.type === 'explosion' || particle.type === 'hit') {
+                        drawSingleParticle(particle);
+                    }
+                }
+                
+                // Layer 4: Sparkle particles on top
+                for (const particle of particles) {
+                    if (particle.type === 'sparkle') {
+                        drawSingleParticle(particle);
+                    }
+                }
+                
+                // Layer 5: Confetti particles as overlay
+                for (const particle of particles) {
+                    if (particle.type === 'confetti') {
+                        drawSingleParticle(particle);
+                    }
+                }
+                
+                // Layer 6: UI
+                drawUI();
+                
+                // Layer 7: Game over overlay
+                drawGameOver();
+            }
+            
+            // Restore context after screen shake
+            ctx.restore();
+        }
+        
+        function drawSingleParticle(particle) {
+            // Skip particles with invalid coordinates or properties
+            if (!particle || 
+                isNaN(particle.x) || isNaN(particle.y) || 
+                particle.x === undefined || particle.y === undefined ||
+                isNaN(particle.size) || particle.size <= 0 ||
+                !particle.color) {
+                return;
+            }
+            
+            // Skip particles that are completely transparent
+            if (particle.opacity <= 0) {
+                return;
+            }
+            
+            ctx.save();
+            
+            // Set opacity (clamped between 0 and 1)
+            ctx.globalAlpha = Math.max(0, Math.min(1, particle.opacity));
+            
+            // Translate to particle position
+            ctx.translate(particle.x, particle.y);
+            
+            // Apply rotation if present
+            if (particle.rotation !== undefined && !isNaN(particle.rotation)) {
+                ctx.rotate(particle.rotation);
+            }
+            
+            // Draw based on particle type
+            ctx.fillStyle = particle.color;
+            
+            if (particle.type === 'confetti') {
+                // Draw rectangular confetti
+                ctx.fillRect(-particle.size / 2, -particle.size, particle.size, particle.size * 2);
+            } else {
+                // Draw circular particles (trail, explosion, sparkle)
+                ctx.beginPath();
+                ctx.arc(0, 0, particle.size, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            
+            ctx.restore();
+        }
+
+        function gameLoop() {
+            update();
+            draw();
+            requestAnimationFrame(gameLoop);
+        }
+
+        // Start the game loop
+        gameLoop();
+    </script>
+</body>
+</html>

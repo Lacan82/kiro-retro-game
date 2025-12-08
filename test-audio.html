@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Audio System Test</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 20px;
+            background: #1a1a2e;
+            font-family: 'Courier New', monospace;
+            color: #ecf0f1;
+        }
+        .container {
+            max-width: 600px;
+            margin: 0 auto;
+        }
+        h1 {
+            color: #790ECB;
+        }
+        button {
+            background: #790ECB;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            margin: 5px;
+            cursor: pointer;
+            font-family: 'Courier New', monospace;
+            font-size: 14px;
+        }
+        button:hover {
+            background: #9b59b6;
+        }
+        .controls {
+            margin: 20px 0;
+        }
+        label {
+            display: block;
+            margin: 10px 0;
+        }
+        input[type="range"] {
+            width: 200px;
+        }
+        .status {
+            margin: 20px 0;
+            padding: 10px;
+            background: #2c3e50;
+            border-radius: 5px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Audio System Test</h1>
+        
+        <div class="status">
+            <p>Status: <span id="status">Not initialized</span></p>
+            <p>Muted: <span id="muted">false</span></p>
+        </div>
+        
+        <div class="controls">
+            <h3>Volume Controls</h3>
+            <label>
+                Master Volume: <span id="masterVol">0.5</span>
+                <input type="range" id="masterVolume" min="0" max="1" step="0.1" value="0.5">
+            </label>
+            <label>
+                SFX Volume: <span id="sfxVol">0.7</span>
+                <input type="range" id="sfxVolume" min="0" max="1" step="0.1" value="0.7">
+            </label>
+            <label>
+                Music Volume: <span id="musicVol">0.5</span>
+                <input type="range" id="musicVolume" min="0" max="1" step="0.1" value="0.5">
+            </label>
+        </div>
+        
+        <div>
+            <h3>Test Sounds</h3>
+            <button id="testTone">Test Tone (440Hz)</button>
+            <button id="testNoise">Test Noise</button>
+            <button id="testMute">Toggle Mute</button>
+        </div>
+    </div>
+    
+    <script>
+        // Check localStorage availability
+        let storageAvailable = false;
+        try {
+            if (typeof(Storage) !== "undefined") {
+                const testKey = '__test__';
+                localStorage.setItem(testKey, 'test');
+                localStorage.removeItem(testKey);
+                storageAvailable = true;
+            }
+        } catch (e) {
+            console.warn('localStorage not available');
+        }
+        
+        // Audio System (copied from main game)
+        const audioSystem = {
+            context: null,
+            masterVolume: 0.5,
+            sfxVolume: 0.7,
+            musicVolume: 0.5,
+            muted: false,
+            initialized: false,
+            soundCache: {},
+            
+            init() {
+                if (this.initialized) return;
+                
+                try {
+                    const AudioContext = window.AudioContext || window.webkitAudioContext;
+                    this.context = new AudioContext();
+                    this.initialized = true;
+                    console.log('Audio system initialized');
+                    updateStatus();
+                } catch (e) {
+                    console.error('Failed to initialize audio system:', e);
+                    this.initialized = false;
+                }
+            },
+            
+            resume() {
+                if (this.context && this.context.state === 'suspended') {
+                    this.context.resume().then(() => {
+                        console.log('Audio context resumed');
+                        updateStatus();
+                    });
+                }
+            },
+            
+            getVolume(category = 'sfx') {
+                if (this.muted) return 0;
+                const categoryVolume = category === 'music' ? this.musicVolume : this.sfxVolume;
+                return this.masterVolume * categoryVolume;
+            },
+            
+            setMasterVolume(volume) {
+                this.masterVolume = Math.max(0, Math.min(1, volume));
+                this.saveSettings();
+            },
+            
+            setSFXVolume(volume) {
+                this.sfxVolume = Math.max(0, Math.min(1, volume));
+                this.saveSettings();
+            },
+            
+            setMusicVolume(volume) {
+                this.musicVolume = Math.max(0, Math.min(1, volume));
+                this.saveSettings();
+            },
+            
+            toggleMute() {
+                this.muted = !this.muted;
+                this.saveSettings();
+                updateStatus();
+                return this.muted;
+            },
+            
+            saveSettings() {
+                if (!storageAvailable) return;
+                try {
+                    const settings = {
+                        masterVolume: this.masterVolume,
+                        sfxVolume: this.sfxVolume,
+                        musicVolume: this.musicVolume,
+                        muted: this.muted
+                    };
+                    localStorage.setItem('kiro-arena-audio-settings', JSON.stringify(settings));
+                } catch (e) {
+                    console.warn('Failed to save audio settings:', e);
+                }
+            },
+            
+            loadSettings() {
+                if (!storageAvailable) return;
+                try {
+                    const stored = localStorage.getItem('kiro-arena-audio-settings');
+                    if (stored) {
+                        const settings = JSON.parse(stored);
+                        this.masterVolume = settings.masterVolume ?? 0.5;
+                        this.sfxVolume = settings.sfxVolume ?? 0.7;
+                        this.musicVolume = settings.musicVolume ?? 0.5;
+                        this.muted = settings.muted ?? false;
+                    }
+                } catch (e) {
+                    console.warn('Failed to load audio settings:', e);
+                }
+            },
+            
+            generateTone(frequency, duration, type = 'sine', volume = 1.0) {
+                if (!this.initialized || !this.context) return null;
+                
+                try {
+                    const oscillator = this.context.createOscillator();
+                    const gainNode = this.context.createGain();
+                    
+                    oscillator.type = type;
+                    oscillator.frequency.setValueAtTime(frequency, this.context.currentTime);
+                    
+                    const effectiveVolume = this.getVolume('sfx') * volume;
+                    gainNode.gain.setValueAtTime(0, this.context.currentTime);
+                    gainNode.gain.linearRampToValueAtTime(effectiveVolume, this.context.currentTime + 0.01);
+                    gainNode.gain.exponentialRampToValueAtTime(0.01, this.context.currentTime + duration);
+                    
+                    oscillator.connect(gainNode);
+                    gainNode.connect(this.context.destination);
+                    
+                    oscillator.start(this.context.currentTime);
+                    oscillator.stop(this.context.currentTime + duration);
+                    
+                    return { oscillator, gainNode };
+                } catch (e) {
+                    console.error('Failed to generate tone:', e);
+                    return null;
+                }
+            },
+            
+            generateNoise(duration, volume = 1.0) {
+                if (!this.initialized || !this.context) return null;
+                
+                try {
+                    const bufferSize = this.context.sampleRate * duration;
+                    const buffer = this.context.createBuffer(1, bufferSize, this.context.sampleRate);
+                    const data = buffer.getChannelData(0);
+                    
+                    for (let i = 0; i < bufferSize; i++) {
+                        data[i] = Math.random() * 2 - 1;
+                    }
+                    
+                    const source = this.context.createBufferSource();
+                    source.buffer = buffer;
+                    
+                    const gainNode = this.context.createGain();
+                    const effectiveVolume = this.getVolume('sfx') * volume;
+                    gainNode.gain.setValueAtTime(effectiveVolume, this.context.currentTime);
+                    gainNode.gain.exponentialRampToValueAtTime(0.01, this.context.currentTime + duration);
+                    
+                    source.connect(gainNode);
+                    gainNode.connect(this.context.destination);
+                    
+                    source.start(this.context.currentTime);
+                    
+                    return { source, gainNode };
+                } catch (e) {
+                    console.error('Failed to generate noise:', e);
+                    return null;
+                }
+            }
+        };
+        
+        // Initialize
+        audioSystem.init();
+        audioSystem.loadSettings();
+        
+        // Update UI
+        function updateStatus() {
+            document.getElementById('status').textContent = 
+                audioSystem.initialized ? `Initialized (${audioSystem.context.state})` : 'Not initialized';
+            document.getElementById('muted').textContent = audioSystem.muted;
+        }
+        
+        // Event listeners
+        document.getElementById('masterVolume').addEventListener('input', (e) => {
+            const value = parseFloat(e.target.value);
+            audioSystem.setMasterVolume(value);
+            document.getElementById('masterVol').textContent = value.toFixed(1);
+        });
+        
+        document.getElementById('sfxVolume').addEventListener('input', (e) => {
+            const value = parseFloat(e.target.value);
+            audioSystem.setSFXVolume(value);
+            document.getElementById('sfxVol').textContent = value.toFixed(1);
+        });
+        
+        document.getElementById('musicVolume').addEventListener('input', (e) => {
+            const value = parseFloat(e.target.value);
+            audioSystem.setMusicVolume(value);
+            document.getElementById('musicVol').textContent = value.toFixed(1);
+        });
+        
+        document.getElementById('testTone').addEventListener('click', () => {
+            audioSystem.resume();
+            audioSystem.generateTone(440, 0.3, 'sine', 0.5);
+        });
+        
+        document.getElementById('testNoise').addEventListener('click', () => {
+            audioSystem.resume();
+            audioSystem.generateNoise(0.2, 0.3);
+        });
+        
+        document.getElementById('testMute').addEventListener('click', () => {
+            audioSystem.toggleMute();
+        });
+        
+        updateStatus();
+    </script>
+</body>
+</html>
